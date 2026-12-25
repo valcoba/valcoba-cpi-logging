@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<o:Order xmlns:o="urn:example:order">
+  <Header><Id>4711</Id><Customer>ACME &amp; Co</Customer></Header>
+  <Payment iban="CH11-ATTRIBUTE"><IBAN>CH22-ELEMENT</IBAN><Salary currency="CHF"><Amount>9999</Amount></Salary></Payment>
+  <Item><Sku>A-1</Sku></Item><Item><Sku>B-2</Sku></Item>
+</o:Order>
