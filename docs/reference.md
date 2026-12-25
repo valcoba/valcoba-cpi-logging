@@ -19,6 +19,12 @@ All settings are properties of the integration flow.
 
 The script counts its entries in the header `log.Number`. Parallel branches count separately.
 
+Payloads are only read up to `log.maxChars`, so that a very large message does not fill the memory of the tenant. For masking and business keys the limit is 10 million characters.
+
+Headers and properties are sorted by name. Some internal values of Cloud Integration are left out because they do not help with troubleshooting.
+
+After a failed call, the payload in the exception subprocess can be empty. Add `payload_sent` or `logStep` before the call if you need it.
+
 ## Functions
 
 | Function | Content | Level |
@@ -71,3 +77,7 @@ The function names are the same. These points are different from the old version
 - `payload_redirect` writes from level INFO instead of ERROR.
 - System environment variables are no longer written. They often contain credentials.
 - The script requires Scripts 2.x.
+
+## Hint in the script editor
+
+SAP shows a warning that the script writes payloads to the message processing log. That is its purpose. Keep the level low in production, so that it only happens when you need it.

@@ -36,6 +36,10 @@ import org.xml.sax.InputSource
 
 @Field static final Map LEVELS = [ALL: 0, TRACE: 0, TRUE: 0, DEBUG: 1, INFO: 5, ERROR: 6, NONE: 99, FALSE: 99]
 @Field static final String SECRET = /(?i).*(authorization|cookie|passw|pwd|secret|token|api[-_]?key|credential|private[-_]?key|vcap).*/
+// Larger payloads are not read for masking and business keys, to protect the memory of the tenant.
+@Field static final int MAX_PARSE = 10000000
+// Internal values of Cloud Integration that only make the list longer.
+@Field static final String INTERNAL = /SAP_MessageProcessingLog|SAP_MessageProcessingLogConfiguration|SAP_MonitoringStateProperties|SAP_InspectModelStepId.*|SAP_(XDSR_)?SAPPASSPORT|StatusProvider_.*|functionName|scriptBundleId|scriptFile|scriptFileType/
 
 // ---------------------------------------------------------------- Script functions
 def Message processData(Message message)                  { return write(message, "Default", "ALL", [payload: true, headers: true, properties: true]) }
@@ -78,7 +82,7 @@ def Message logKeys(Message message) {
             if (source.startsWith("header."))        { found = [message.getHeaders().get(source.substring(7))] }
             else if (source.startsWith("property.")) { found = [message.getProperties().get(source.substring(9))] }
             else {
-                if (root == null) { root = parse(message.getBody(java.lang.String) ?: "") }
+                if (root == null) { root = parse(readBody(message, MAX_PARSE)) }
                 found = find(root, source.split("/").findAll { it } as List)
             }
             boolean hidden = name ==~ SECRET || masked(message).contains(name.toLowerCase()) || masked(message).contains(source.tokenize("/.").last().toLowerCase())
@@ -134,8 +138,9 @@ Message write(Message message, String name, String level, Map parts) {
 
         String type = "text/plain"
         if (parts.payload) {
-            String body = shorten(mask(message.getBody(java.lang.String) ?: "", hidden), toInt(p.get("log.maxChars"), 1000000))
-            if (text.length() > 0) { text << "Payload\n--------------------------\n" } else { type = contentType(body) }
+            int max = toInt(p.get("log.maxChars"), 1000000)
+            String body = shorten(mask(readBody(message, hidden ? MAX_PARSE : max), hidden), max)
+            if (text.length() > 0) { text << "Payload\n--------------------------\n" + (body ? "" : "[empty]") } else { type = contentType(body) }
             text << body
         }
 
@@ -174,8 +179,7 @@ boolean expired(Message message) {
 
 String mapText(String title, String prefix, Map values, Set hidden) {
     def out = new StringBuilder(title + "\n--------------------------\n")
-    values.each { k, v ->
-        String key = k.toString()
+    values.collectEntries { k, v -> [k.toString(), v] }.findAll { !(it.key ==~ INTERNAL) }.sort { it.key.toLowerCase() }.each { key, v ->
         String value = (key ==~ SECRET || hidden.contains(key.toLowerCase())) ? "***" : hideSecrets(String.valueOf(v))
         if (hidden && looksStructured(value)) { value = mask(value, hidden) }
         out << prefix << key << ": " << (value.length() > 2000 ? value.substring(0, 2000) + " [truncated]" : value) << "\n"
@@ -218,7 +222,7 @@ Set masked(Message message) {
 String mask(String body, Set hidden) {
     if (!hidden || !body.trim()) { return body }
     if (!looksStructured(body)) { return "[not logged: log.maskFields only works with XML and JSON]" }
-    if (body.length() > 10000000) { return "[not logged: too large for log.maskFields]" }
+    if (body.length() > MAX_PARSE) { return "[not logged: too large for log.maskFields]" }
     try {
         def root = parse(body)
         if (root instanceof Element) { maskXml(root, hidden); return XmlUtil.serialize(root) }
@@ -253,11 +257,23 @@ String hideSecrets(String text) {
 }
 
 // ---------------------------------------------------------------- Helpers
+/** Reads the payload only up to the limit plus one character, never a huge message as a whole. */
+String readBody(Message message, int limit) {
+    Reader reader = message.getBody(java.io.Reader)
+    if (reader == null) { return "" }
+    def text = new StringBuilder()
+    char[] buffer = new char[8192]
+    int count
+    while (text.length() <= limit && (count = reader.read(buffer, 0, Math.min(buffer.length, limit + 1 - text.length()))) > 0) { text.append(buffer, 0, count) }
+    return text.toString()
+}
+
 /** XML becomes a DOM element, JSON a map or a list. External entities are not resolved. */
 Object parse(String body) {
+    if (body.length() > MAX_PARSE) { throw new IllegalStateException("Payload is larger than " + MAX_PARSE + " characters") }
     String text = body.trim()
     if (text.startsWith("\uFEFF")) { text = text.substring(1) }
-    if (!text.startsWith("<")) { return new JsonSlurper().parseText(text) }
+    if (!text.startsWith("<")) { return new JsonSlurper().parse(new StringReader(text)) }
     def factory = DocumentBuilderFactory.newInstance()
     factory.setNamespaceAware(true)
     factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -295,7 +311,7 @@ String contentType(String body) {
 }
 
 String shorten(String text, int max) {
-    return text.length() > max ? text.substring(0, max) + "\n[truncated, original length " + text.length() + " characters]" : text
+    return text.length() > max ? text.substring(0, max) + "\n[truncated after " + max + " characters]" : text
 }
 
 ZonedDateTime now(Message message) {

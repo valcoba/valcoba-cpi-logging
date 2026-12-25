@@ -4,6 +4,7 @@ import json, pathlib, re, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 TESTER = pathlib.Path(sys.argv[1]).resolve()
+(HERE / "empty.txt").touch()
 LIBRARY = (HERE.parent / "script" / "ValcobaLogging.groovy").read_text(encoding="utf8")
 # Objects such as exceptions cannot be set in the configuration, so the test adds two small functions.
 HELPERS = r'''
@@ -42,7 +43,8 @@ def run(function, properties, body="order.xml", headers=None):
                             cwd=TESTER, capture_output=True, text=True, encoding="utf8")
     folder = out / "attachments"
     files = sorted(folder.iterdir()) if folder.exists() else []
-    return {"ok": result.returncode == 0, "console": result.stdout, "names": [f.name for f in files], "text": "\n".join(f.read_text(encoding="utf8") for f in files),
+    return {"ok": result.returncode == 0, "console": result.stdout,
+            "output": next((f.read_text(encoding="utf8") for f in out.glob("output.*")), None), "names": [f.name for f in files], "text": "\n".join(f.read_text(encoding="utf8") for f in files),
             "properties": json.loads((out / "properties.json").read_text(encoding="utf8")) if (out / "properties.json").exists() else {}}
 
 
@@ -75,6 +77,11 @@ check("until: unreadable date stops payloads", not r["names"] and "log.until" in
 r = run("payload_source", {**ON, "dbPassword": "open-1", "url": "https://h/x?api_key=open-2&a=1", "text": "Authorization: Basic b3Blbi0zOng="}, headers={"Authorization": "Bearer open-4", "Other": "visible"})
 check("secrets are hidden", not re.search(r"open-\d|b3Blbi", r["text"]) and "visible" in r["text"] and "a=1" in r["text"], r)
 
+r = run("payload_source", {**ON, "zeta": "1", "alpha": "2", "SAP_MonitoringStateProperties": "noise"}, headers={"scriptFile": "noise"})
+check("internal values are left out, the rest is sorted", "noise" not in r["text"] and 0 < r["text"].find("property.alpha") < r["text"].find("property.zeta"), r)
+r = run("payload_source", ON, "empty.txt")
+check("empty payload is marked", "[empty]" in r["text"], r)
+
 MASK = {**ON, "log.maskFields": "IBAN, salary"}
 r = run("payload_source", {**MASK, "copy": "<a><iban>CH66-PROPERTY</iban></a>", "iban": "CH77-NAME"})
 check("mask: XML", not re.search(r"CH\d\d|9999", r["text"]) and "4711" in r["text"] and "ACME &amp; Co" in r["text"], r)
@@ -103,9 +110,12 @@ r = run("logStep", {**ON, "log.step": "After split/1"})
 check("step: own name", "After_split_1" in "".join(r["names"]), r)
 r = run("testMany", {**ON, "log.maxEntries": "3"})
 check("maxEntries", len(r["names"]) == 3, r)
+r = run("payload_source", ON)
+check("the message itself is not changed", r["output"] == (HERE / "order.xml").read_text(encoding="utf8"), r)
 r = run("payload_only", {**ON, "log.maxChars": "20"})
-check("maxChars", "truncated, original length" in r["text"], r)
+check("maxChars", "[truncated after 20 characters]" in r["text"], r)
 
+(HERE / "empty.txt").unlink()
 shutil.rmtree(work, ignore_errors=True)
 print(f"\n{failed} failed" if failed else "\nAll tests passed")
 sys.exit(1 if failed else 0)
